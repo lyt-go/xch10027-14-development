@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from app.services.base import BaseModuleService
 from app.services.station_register import StationRegisterService
+from app.services.station_alias import StationAliasService
 from app.services.water_quality import WaterQualityService
+from app.services.water_sample_archive import WaterSampleArchiveService
 from app.services.plankton_survey import PlanktonSurveyService
 from app.services.benthos_survey import BenthosSurveyService
 from app.services.sediment_analysis import SedimentAnalysisService
@@ -23,7 +25,9 @@ from app.services.cooperation_unit import CooperationUnitService
 
 SERVICES: dict[str, BaseModuleService] = {
     "station_register": StationRegisterService(),
+    "station_alias": StationAliasService(),
     "water_quality": WaterQualityService(),
+    "water_sample_archive": WaterSampleArchiveService(),
     "plankton_survey": PlanktonSurveyService(),
     "benthos_survey": BenthosSurveyService(),
     "sediment_analysis": SedimentAnalysisService(),

@@ -3,6 +3,7 @@ import { moduleMeta } from '@/data/modules'
 import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
 
 export { moduleMeta }
+export type { EntryRow }
 
 export async function listEntries(
   key: string,
@@ -109,4 +110,89 @@ export async function loadHabitatOverview(): Promise<any> {
   const response = await request('/api/analysis/habitat-overview')
   if (!response.ok) throw new Error('栖息地数据读取失败')
   return await response.json()
+}
+
+/** 批量导入带有效期的船用名别名（重复行幂等去重，不复制归属） */
+export async function importStationAliases(
+  rows: Record<string, string>[],
+  batch = '',
+): Promise<ImportResult> {
+  const response = await request('/api/station_alias/import', {
+    method: 'POST',
+    body: JSON.stringify({ rows, batch: batch || null }),
+  })
+  return await response.json()
+}
+
+export type ImportResult = {
+  ok: boolean
+  total: number
+  imported: number
+  duplicated: number
+  invalid: number
+  conflicts: number
+  errors: string[]
+  items: Record<string, unknown>[]
+}
+
+/** 按船用名与原始采样时刻试算历史水样归属回执 */
+export async function resolveAliasAttribution(payload: {
+  ship_name: string
+  sampled_on: string
+  manual_station?: string
+  manual_evidence?: string
+}): Promise<AttributionReceipt> {
+  const response = await request('/api/station_alias/resolve', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) throw new Error('历史水样归属回执获取失败')
+  return await response.json()
+}
+
+/** 重新打开历史样本详情页时回查归属回执 */
+export async function loadSampleReceipt(id: number): Promise<{
+  ok: boolean
+  entry: EntryRow
+  receipt: AttributionReceipt
+}> {
+  const response = await request(`/api/water_sample_archive/${id}/receipt`)
+  if (!response.ok) throw new Error('历史水样归属回执读取失败')
+  return await response.json()
+}
+
+/** 正式补登记：提交前校验回执，重复提交沿用原申请 */
+export async function reregisterSample(
+  id: number,
+): Promise<{ ok: boolean; message: string; entry: EntryRow; receipt?: AttributionReceipt; resumed?: boolean }> {
+  const response = await request(`/api/water_sample_archive/${id}/reregister`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+  return await response.json()
+}
+
+export type AttributionReceipt = {
+  船用名: string
+  采样时刻: string
+  生效站号: string
+  归属冲突: boolean
+  需两站核实: boolean
+  可沿用预签泊位证据: boolean
+  实际接办站: string
+  候选站号: string[]
+  待核实站号: string[]
+  裁定理由: string
+  原签证据: { 预签站号: string; 预签材料: string; 已受理: boolean }
+  别名证据行: {
+    alias_id: number
+    站号: string
+    生效起始: string
+    生效截止: string
+    来源材料: string
+    值班站: string
+    复核资格: boolean
+    回查理由: string
+  }[]
+  未覆盖别名行: { alias_id: number; 站号: string; 生效起始: string; 生效截止: string; 回查理由: string }[]
 }

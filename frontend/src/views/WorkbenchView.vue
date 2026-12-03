@@ -9,6 +9,15 @@
         <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
           登记{{ meta.entity }}
         </button>
+        <button
+          v-if="isAliasModule"
+          class="btn"
+          data-testid="open-alias-import"
+          type="button"
+          @click="openImport"
+        >
+          导入船用名别名
+        </button>
         <button class="btn" data-testid="export" type="button" @click="exportRows">
           导出{{ meta.name }}清单
         </button>
@@ -106,7 +115,16 @@
           <td class="cross-links-cell"><span class="cross-link-tag" v-for="(link, lk) in extractCrossLinks(row)" :key="String(lk)">{{ link }}</span></td>
           <td class="row-actions">
             <button
-              v-for="action in meta.actions"
+              v-if="isArchiveModule"
+              class="link receipt-link"
+              type="button"
+              :data-testid="`receipt-${row.id}`"
+              @click="openReceipt(row.id)"
+            >
+              归属回执
+            </button>
+            <button
+              v-for="action in availableActions(row)"
               :key="action"
               class="link"
               type="button"
@@ -140,6 +158,133 @@
       </form>
     </div>
 
+    <!-- 船用名别名批量导入：重复行幂等去重，不复制别名归属 -->
+    <div v-if="isAliasModule && showImport" class="modal-backdrop" data-testid="alias-import-modal">
+      <form class="modal wide" @submit.prevent="submitImport">
+        <h3>导入带有效期的船用名别名</h3>
+        <p class="modal-hint">
+          每行一条：{{ aliasColumns.join('、') }}。同一船用名+站号+有效期重复导入只做幂等确认；
+          同船用名有效期重叠到不同站号会标记归属冲突。
+        </p>
+        <label class="create-field">
+          <span>导入批次</span>
+          <input v-model="importBatch" data-testid="alias-import-batch" placeholder="如 B06" />
+        </label>
+        <label class="create-field">
+          <span>别名行（CSV 文本）</span>
+          <textarea
+            v-model="importText"
+            data-testid="alias-import-text"
+            rows="8"
+            class="import-textarea"
+          ></textarea>
+        </label>
+        <div v-if="importResult" class="import-result" data-testid="alias-import-result">
+          <span>新增 {{ importResult.imported }} 条</span>
+          <span>重复跳过 {{ importResult.duplicated }} 条</span>
+          <span>无效 {{ importResult.invalid }} 条</span>
+          <span :class="{ 'conflict-flag': importResult.conflicts > 0 }">归属冲突 {{ importResult.conflicts }} 条</span>
+          <ul v-if="importResult.errors.length" class="import-errors">
+            <li v-for="(err, idx) in importResult.errors" :key="idx">{{ err }}</li>
+          </ul>
+        </div>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showImport = false">关闭</button>
+          <button class="btn primary" data-testid="submit-alias-import" type="submit" :disabled="importing">
+            {{ importing ? '导入中…' : '确认导入' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 历史水样归属回执详情：重新打开后继续办理原申请，不另建水样 -->
+    <div v-if="isArchiveModule && showReceipt" class="modal-backdrop" data-testid="receipt-modal">
+      <div class="modal wide">
+        <h3>历史水样归属回执 · {{ selectedSample?.水样编号 ?? '' }}</h3>
+        <p v-if="receiptLoading" class="modal-hint">正在读取归属回执…</p>
+        <template v-else-if="receipt">
+          <div class="receipt-head">
+            <span class="receipt-tag" :class="receipt.归属冲突 ? 'tag-conflict' : 'tag-ok'">
+              {{ receipt.归属冲突 ? '归属冲突·待两站核实' : '归属已裁定' }}
+            </span>
+            <span>原始采样时刻：<strong>{{ receipt.采样时刻 }}</strong></span>
+            <span>唯一生效站号：<strong>{{ receipt.生效站号 }}</strong></span>
+            <span>实际接办站：<strong>{{ receipt.实际接办站 }}</strong></span>
+          </div>
+          <p class="modal-hint">{{ receipt.裁定理由 }}</p>
+          <div class="receipt-section">
+            <h4>原签证据（人工预签）</h4>
+            <p>
+              预签站号：{{ receipt.原签证据.预签站号 || '—' }} ｜
+              取样单：{{ receipt.原签证据.预签材料 || '—' }} ｜
+              已受理：{{ receipt.原签证据.已受理 ? '是' : '否' }} ｜
+              <strong :class="receipt.可沿用预签泊位证据 ? 'tag-ok' : 'tag-conflict'">
+                可沿用预签泊位证据：{{ receipt.可沿用预签泊位证据 ? '是' : '否' }}
+              </strong>
+            </p>
+          </div>
+          <div class="receipt-section">
+            <h4>覆盖采样当日的别名证据行（两站均具复核资格）</h4>
+            <table class="data-table receipt-table">
+              <thead>
+                <tr><th>站号</th><th>有效期</th><th>来源材料</th><th>值班站</th><th>回查理由</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="line in receipt.别名证据行" :key="line.alias_id">
+                  <td>{{ line.站号 }}</td>
+                  <td>{{ line.生效起始 }} 至 {{ line.生效截止 }}</td>
+                  <td>{{ line.来源材料 || '—' }}</td>
+                  <td>{{ line.值班站 || '—' }}</td>
+                  <td class="reason-cell">{{ line.回查理由 }}</td>
+                </tr>
+                <tr v-if="!receipt.别名证据行.length"><td colspan="5" class="empty-state">无覆盖采样当日的别名行</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="receipt.未覆盖别名行.length" class="receipt-section">
+            <h4>不覆盖采样时刻的别名行（不得据此改站）</h4>
+            <ul class="reason-list">
+              <li v-for="line in receipt.未覆盖别名行" :key="line.alias_id">
+                {{ line.站号 }} {{ line.生效起始 }} 至 {{ line.生效截止 }}：{{ line.回查理由 }}
+              </li>
+            </ul>
+          </div>
+          <div v-if="verifyRecords.length" class="receipt-section">
+            <h4>两站核实记录</h4>
+            <ul class="reason-list">
+              <li v-for="(item, idx) in verifyRecords" :key="idx">
+                {{ item.站号 }}：{{ item.核实结论 }}
+              </li>
+            </ul>
+          </div>
+          <div class="page-actions">
+            <button class="btn" type="button" @click="closeReceipt">关闭</button>
+            <template v-if="selectedSample && selectedSample.status !== '已补登记'">
+              <button
+                v-if="['归属冲突', '两站核实'].includes(String(selectedSample.status))"
+                class="btn"
+                type="button"
+                data-testid="receipt-verify"
+                @click="runAction('两站核实', selectedSample)"
+              >
+                两站核实取样单
+              </button>
+              <span v-else class="tag-ok done-badge">无归属冲突，无需两站核实</span>
+              <button
+                class="btn primary"
+                type="button"
+                data-testid="receipt-reregister"
+                @click="runAction('正式补登记', selectedSample)"
+              >
+                继续正式补登记
+              </button>
+            </template>
+            <span v-else class="tag-ok done-badge">已正式补登记，沿用原申请</span>
+          </div>
+        </template>
+      </div>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -148,7 +293,9 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useWorkbench } from '@/composables/useWorkbench'
+import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
 
@@ -174,7 +321,39 @@ const {
   openCreate,
   submitCreate,
   runAction,
+  isAliasModule,
+  isArchiveModule,
+  aliasColumns,
+  showImport,
+  importing,
+  importText,
+  importBatch,
+  importResult,
+  openImport,
+  submitImport,
+  showReceipt,
+  receiptLoading,
+  selectedSample,
+  receipt,
+  openReceipt,
+  closeReceipt,
+  reload,
 } = useWorkbench(props.moduleKey)
+
+// 历史水样按当前状态只呈现可执行动作，已办妥的申请不再排入未处理动作。
+function availableActions(row: EntryRow): string[] {
+  if (!isArchiveModule) return meta.actions
+  const status = String(row.status)
+  if (status === '预签受理') return ['申请补登记', '正式补登记']
+  if (status === '归属冲突') return ['两站核实']
+  if (status === '两站核实') return ['正式补登记']
+  return []
+}
+
+const verifyRecords = computed<{ 站号: string; 核实结论: string }[]>(() => {
+  const records = selectedSample.value?.核实记录
+  return Array.isArray(records) ? records as { 站号: string; 核实结论: string }[] : []
+})
 </script>
 
 <style scoped>
@@ -315,5 +494,96 @@ const {
 .cross-links-cell .cross-link-tag {
   display: block;
   margin: 1px 0;
+}
+.modal.wide {
+  width: min(860px, 100%);
+}
+.modal-hint {
+  font-size: 12px;
+  color: #666;
+  line-height: 1.6;
+  margin: 6px 0 12px;
+}
+.import-textarea {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  border: 1px solid var(--border, #d6dde5);
+  border-radius: 6px;
+  padding: 8px;
+  resize: vertical;
+}
+.import-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  background: #f4f8fb;
+  border: 1px solid #d5e3ee;
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+.import-result .conflict-flag {
+  color: #c0392b;
+  font-weight: 700;
+}
+.import-errors {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: #c0392b;
+  font-size: 12px;
+}
+.receipt-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  background: #f4f8fb;
+  border: 1px solid #d5e3ee;
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.receipt-tag {
+  padding: 3px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.tag-ok {
+  color: #1e8449;
+  background: #e8f8f0;
+  border: 1px solid #a9dfbf;
+}
+.tag-conflict {
+  color: #c0392b;
+  background: #fde8e8;
+  border: 1px solid #f5b7b1;
+}
+.receipt-section {
+  margin-bottom: 14px;
+}
+.receipt-section h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: #1a5276;
+}
+.receipt-table .reason-cell,
+.reason-list {
+  font-size: 12px;
+  color: #555;
+  line-height: 1.6;
+}
+.receipt-link {
+  font-weight: 700;
+  margin-right: 8px;
+}
+.done-badge {
+  align-self: center;
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-size: 12px;
 }
 </style>
